@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_VERSION = '1.11.0';
+  const CLIENT_VERSION = '1.12.0';
   const CFG = window.CLICKCRM_CONFIG || {};
   const LS_TOKEN = 'clickcrm.token';
   const LS_OUTBOX = 'clickcrm.outbox';
@@ -272,6 +272,7 @@
             toast('Sign in again. Your change is kept on this device and will be saved after you sign in.', 'warn');
             return null;
           }
+          if (e.code === 'UNKNOWN') { dropOutbox(item.reqId); throw e; }
           if (e.unknown || e.code === 'BUSY') {
             if (attempt < 2) { await sleep(1500 * (attempt + 1)); continue; }
             toast('Not saved yet. It is kept on this device and will be saved automatically.', 'warn');
@@ -301,6 +302,11 @@
           await applyResult(data);
           toast(item.label + ': saved');
         } catch (e) {
+          if (e.code === 'UNKNOWN') {
+            dropOutbox(item.reqId);
+            toast(`“${item.label}” could not be confirmed. Please check it and do it again if needed.`, 'warn');
+            continue;
+          }
           if (e.unknown || e.code === 'BUSY' || e.code === 'AUTH' || e.code === 'FORBIDDEN') break;
           dropOutbox(item.reqId);
           toast(`“${item.label}” could not be saved: ${e.message}`, 'error');
@@ -375,6 +381,11 @@
     if (!data) return;
     if (data.boot) applyBoot(data.boot);
     if (data.bundle) applyBundle(data.bundle);
+    if (data.company && !data.bundle) {
+      const i = S.companies.findIndex(c => c.id === data.company.id);
+      if (i >= 0) S.companies[i] = data.company; else S.companies.push(data.company);
+      if (S.bundle && S.bundle.company && S.bundle.company.id === data.company.id) S.bundle.company = data.company;
+    }
     if (data.tasks) S.tasks = data.tasks;
     if (data.unread) S.unread = notHidden(data.unread);
     if (data.products) S.products = data.products;
@@ -386,25 +397,32 @@
   }
   // Replies already answered on this device: hidden at once, while the save runs in the background.
   const hiddenReplies = new Set();
-  let reviewChain = Promise.resolve();
-  function notHidden(list) { return hiddenReplies.size ? list.filter(a => !hiddenReplies.has(a.id)) : list; }
-  /** Removes the reply card at once and saves in the background, one save after another. */
-  function quickReview(el, action, payload, doneText) {
+  /** Replies answered on this device whose save hasn't reached the server yet (also after a reload: the outbox is kept). */
+  function pendingReviewIds() {
+    const ids = new Set(hiddenReplies);
+    S.outbox.forEach(i => { if ((i.action === 'reviewReply' || i.action === 'markBounced') && i.payload) ids.add(i.payload.activityId); });
+    return ids;
+  }
+  function notHidden(list) {
+    const ids = pendingReviewIds();
+    return ids.size ? list.filter(a => !ids.has(a.id)) : list;
+  }
+  /** Removes the reply card at once and saves in the background. The save is in the outbox from the first moment. */
+  async function quickReview(el, action, payload, doneText) {
     const id = el.dataset.id;
     hiddenReplies.add(id);
     S.unread = S.unread.filter(a => a.id !== id);
     updateCounts(); render();
     toast(doneText);
-    reviewChain = reviewChain.then(async () => {
-      try {
-        await write(action, payload, doneText);
-        hiddenReplies.delete(id);
-      } catch (e) {
-        hiddenReplies.delete(id);
-        toast(e.message, 'error');
-        await refreshAll(true);
-      }
-    });
+    try {
+      await write(action, Object.assign({ lean: true }, payload), doneText);
+      // Saved (or kept in the outbox to retry). Keep it hidden a little longer, so an older refresh can't bring it back.
+      setTimeout(() => hiddenReplies.delete(id), 120000);
+    } catch (e) {
+      hiddenReplies.delete(id);
+      toast(e.message, 'error');
+      await refreshAll(true);
+    }
   }
   async function refreshAll(silent) {
     try {
