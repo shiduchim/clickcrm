@@ -2,11 +2,12 @@
 (function () {
   'use strict';
 
-  const CLIENT_VERSION = '1.14.2';
+  const CLIENT_VERSION = '1.14.3';
   const CFG = window.CLICKCRM_CONFIG || {};
   const LS_TOKEN = 'clickcrm.token';
   const LS_OUTBOX = 'clickcrm.outbox';
   const LS_COUNTRY = 'clickcrm.country';
+  const LS_BOOT = 'clickcrm.boot'; // the last start-up data, shown at once on the next visit while fresh data loads
   const US_TZ_NAMES = { 'America/New_York': 'Eastern', 'America/Detroit': 'Eastern', 'America/Indiana/Indianapolis': 'Eastern',
     'America/Chicago': 'Central', 'America/Denver': 'Mountain', 'America/Boise': 'Mountain', 'America/Phoenix': 'Arizona',
     'America/Los_Angeles': 'Pacific', 'America/Anchorage': 'Alaska', 'Pacific/Honolulu': 'Hawaii', 'America/Puerto_Rico': 'Atlantic' };
@@ -200,6 +201,7 @@
   }
   function signOut() {
     clearToken();
+    try { localStorage.removeItem(LS_BOOT); } catch (e) { /* ignore */ }
     if (gisReady) { try { google.accounts.id.disableAutoSelect(); } catch (e) { /* ignore */ } }
     showSignin('You are signed out.');
   }
@@ -361,8 +363,16 @@
   }
 
   // ============================== data ==============================
+  // Fields the start-up list leaves out when empty; filled in as '' so the screens can read them as before.
+  const LITE_FIELDS = ['nameEn', 'nameHe', 'segment', 'city', 'website', 'domain', 'email', 'phone', 'revitConfidence', 'employees',
+    'consentStatus', 'consentRequestDate', 'consentDate', 'consentFrom', 'unsubscribedDate', 'archived', 'createdAt', 'updatedAt',
+    'country', 'state', 'timezone'];
   function applyBoot(b) {
-    S.companies = b.companies || [];
+    S.companies = (b.companies || []).map(c => {
+      LITE_FIELDS.forEach(k => { if (c[k] === undefined) c[k] = ''; });
+      if (!c.productStatus) c.productStatus = {};
+      return c;
+    });
     S.people = b.people || [];
     S.tasks = b.tasks || [];
     S.unread = notHidden(b.unread || []);
@@ -448,11 +458,17 @@
     try {
       const data = await api('bootstrap');
       applyBoot(data.boot);
+      S.fromCache = false;
+      try { localStorage.setItem(LS_BOOT, JSON.stringify({ v: CLIENT_VERSION, user: S.email || '', at: Date.now(), boot: data.boot })); }
+      catch (e) { try { localStorage.removeItem(LS_BOOT); } catch (e2) { /* ignore */ } }
       const r = route();
       if (r.name === 'company' && r.id) {
         const d2 = await api('getCompany', { id: r.id });
         S.bundle = d2.bundle;
       }
+      // Don't redraw under the user's typing (e.g. Settings): the new data shows on the next page change.
+      const a = document.activeElement;
+      if (a && a.closest && a.closest('#view') && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
       render();
     } catch (e) {
       if (!silent) throw e;
@@ -2151,7 +2167,7 @@
     },
     'filter-status': (el, ev) => { ev.preventDefault(); Object.assign(S.filters, { status: el.dataset.status, q: '', archived: false }); go('#/companies'); },
     'new-company': () => { closeSearch(); companyModal(); },
-    'edit-company': el => companyModal(companyById(el.dataset.id)),
+    'edit-company': el => companyModal(S.bundle && S.bundle.company.id === el.dataset.id ? S.bundle.company : companyById(el.dataset.id)),
     'archive': async el => {
       const archiving = !!el.dataset.archived;
       if (archiving && !confirm('Archive this company? It will be hidden from lists. Its history and consent status are kept.')) return;
@@ -2391,16 +2407,34 @@
     const bad = v => !v || String(v).indexOf('PASTE_') === 0;
     return !bad(CFG.BACKEND_URL) && !bad(CFG.GOOGLE_CLIENT_ID);
   }
+  /** Shows the data saved on this device at the last visit, if it belongs to the signed-in account. */
+  function startFromCache() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LS_BOOT) || 'null');
+      if (!saved || !saved.boot || saved.v !== CLIENT_VERSION || (saved.user && S.email && saved.user !== S.email)) return false;
+      if (Date.now() - saved.at > 7 * 24 * 3600 * 1000) return false;
+      applyBoot(saved.boot);
+      S.fromCache = true;
+      S.lastRefresh = 0;
+      onRoute();
+      const el = $('#sync-pill');
+      if (el) { el.className = 'sync-pill busy'; el.textContent = 'Updating…'; }
+      return true;
+    } catch (e) { return false; }
+  }
   async function startApp() {
     $('#app').hidden = false;
     $('#signin').hidden = true;
-    $('#view').innerHTML = '<div class="loading">Loading your CRM…</div>';
+    const cached = startFromCache();
+    if (!cached) $('#view').innerHTML = '<div class="loading">Loading your CRM…</div>';
     try {
       await refreshAll();
-      onRoute();
+      updateSyncPill();
+      if (!cached) onRoute();
       flushOutbox();
     } catch (e) {
       if (e.code === 'AUTH' || e.code === 'FORBIDDEN') return;
+      if (cached) { updateSyncPill(); toast('Couldn’t update: showing the data saved on this device. ' + e.message, 'warn'); return; }
       $('#view').innerHTML = errorBox(e.code === 'CONFIG' ? e.message : 'Couldn’t load the CRM: ' + e.message, 'retry-start');
     }
   }
