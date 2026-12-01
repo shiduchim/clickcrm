@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_VERSION = '1.13.0';
+  const CLIENT_VERSION = '1.14.0';
   const CFG = window.CLICKCRM_CONFIG || {};
   const LS_TOKEN = 'clickcrm.token';
   const LS_OUTBOX = 'clickcrm.outbox';
@@ -376,6 +376,10 @@
     S.bouncesToday = b.bouncesToday || 0;
     S.autoProductToday = b.autoProductToday || 0;
     S.usToday = b.usToday || 0;
+    S.usAllowed = b.usAllowedToday || null;
+    S.quotaLeft = b.quotaLeft === undefined ? -1 : b.quotaLeft;
+    S.restDay = b.restDay || '';
+    S.nextYomTov = b.nextYomTov || null;
     S.lastSync = b.lastSync || '';
     S.lastBackup = b.lastBackup || '';
     S.inbox = b.inbox || {};
@@ -684,7 +688,8 @@
     const s = S.settings;
     if (s.usPausedReason && s.usAuto !== 'TRUE') return `<p class="notice danger small">${esc(s.usPausedReason)} <a href="#/settings">Settings</a></p>`;
     if (s.usAuto === 'TRUE') {
-      return `<p class="notice calm small">Automatic US emails are on: ${S.usToday || 0} of ${esc(s.usPerDay || 15)} sent today. Each company gets one email, Monday–Thursday 9:00–16:00 in its own time zone (on Israel time: about 16:00 until 02:00), at least 15 minutes apart. Never on Friday or Shabbat. <a href="#/settings">Change</a></p>`;
+      const ov = S.usAllowed && S.usAllowed.on;
+      return `<p class="notice calm small">Automatic English emails are on: ${S.usToday || 0} of ${esc(ov ? S.usAllowed.perDay : (s.usPerDay || 15))} sent today. ${ov ? 'No Israeli company is waiting, so the unused Israeli requests go to English emails today (also 07:00–19:00 in the company’s time zone, about one every 10 minutes).' : 'Each company gets one email, Monday–Thursday 9:00–16:00 in its own time zone (on Israel time: about 16:00 until 02:00), at least 15 minutes apart.'} Never on Friday, Shabbat or Yom Tov. <a href="#/settings">Change</a></p>`;
     }
     return `<p class="small muted">Automatic US emails are off. <a href="#/settings">Turn them on in Settings</a>.</p>`;
   }
@@ -1433,8 +1438,8 @@
             ${s.sendFromWanted && S.from !== s.sendFromWanted ? `<div class="notice full">Gmail doesn’t list ${esc(s.sendFromWanted)} as a verified sending address, so emails go from ${esc(S.from)} for now. Check Gmail → Settings → Accounts → “Send mail as”.</div>` : ''}
             <label class="field full"><span>Postal address (required by law in product emails)</span><input name="senderAddress" dir="auto" value="${esc(s.senderAddress)}"></label>
             <label class="field"><span>Phone (optional)</span><input name="senderPhone" dir="ltr" value="${esc(s.senderPhone)}"></label>
-            <label class="field"><span>Daily email limit</span><input name="dailyLimit" type="number" min="1" max="90" value="${esc(s.dailyLimit || 20)}"></label>
-            <p class="hint full">The limit counts consent requests and product emails. 10–20 a day keeps Gmail from flagging you as spam. Replies count too, but are only stopped at 90.</p>
+            <label class="field"><span>Daily email limit</span><input name="dailyLimit" type="number" min="1" max="150" value="${esc(s.dailyLimit || 20)}"></label>
+            <p class="hint full">The limit counts consent requests and product emails. 10–20 a day keeps Gmail from flagging you as spam. Replies count too, but are only stopped at 150. Raise slowly (85 → 100 → 150) while bounces stay low.</p>
             <label class="field full"><span>Consent request subject</span><input name="consentSubject" dir="auto" value="${esc(s.consentSubject)}"></label>
             <label class="field full"><span>Consent request text</span><textarea name="consentBody" class="tall" dir="rtl">${esc(s.consentBody)}</textarea>
               <span class="hint">Keep it a plain question: no links, no product benefits, no “free”. Placeholders: {company} {sender} {senderEmail}</span></label>
@@ -1448,7 +1453,7 @@
             ${s.autoPausedReason ? `<p class="notice danger small">${esc(s.autoPausedReason)}</p>` : ''}
             <label class="check"><input type="checkbox" name="autoSend" ${s.autoSend === 'TRUE' ? 'checked' : ''}><span>Send consent requests automatically</span></label>
             <div class="form-grid" style="margin-top:8px">
-              <label class="field"><span>Requests per day</span><input name="autoPerDay" type="number" min="1" max="90" value="${esc(s.autoPerDay || 50)}"></label>
+              <label class="field"><span>Requests per day</span><input name="autoPerDay" type="number" min="1" max="150" value="${esc(s.autoPerDay || 50)}"></label>
               <label class="field"><span>Which companies</span><select name="autoConfidence">
                 ${[['High', 'High Revit confidence only'], ['High,Medium', 'High and Medium'], ['All', 'All with an email']].map(([v, l]) => `<option value="${v}" ${v === (s.autoConfidence || 'High,Medium') ? 'selected' : ''}>${l}</option>`).join('')}
               </select></label>
@@ -1492,7 +1497,9 @@
               <label class="field"><span>Product</span><select name="usProductId">
                 ${activeProducts().map(p => `<option value="${esc(p.id)}" ${p.id === (s.usProductId || 'p_clickto3d') ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
             </div>
-            <p class="hint" style="margin-top:8px">Each US or other-country company gets one English email (no consent request: US law allows a business email with your address and an unsubscribe line). It goes Monday–Thursday 9:00–16:00 in the company’s own time zone (from its state or country), at least 15 minutes apart, best Revit confidence first. Never on Friday or Shabbat. It goes to the named contact if the list has one, else the general address. English emails also count toward the daily email limit. Start low (about 15): many cold emails from a free Gmail address can get it flagged.</p>
+            <label class="check" style="margin-top:8px"><input type="checkbox" name="usOverflow" ${s.usOverflow !== 'NO' ? 'checked' : ''}><span>When no Israeli company is waiting for a consent request, use the unused Israeli requests for English emails (also outside the best hours: 07:00–19:00 in the company’s time zone, about one every 10 minutes)</span></label>
+            ${S.usAllowed && S.usAllowed.on ? `<p class="small" style="margin-top:6px">Today: up to ${S.usAllowed.perDay} English emails (${S.usAllowed.base} plus the unused Israeli requests).</p>` : ''}
+            <p class="hint" style="margin-top:8px">Each US or other-country company gets one English email (no consent request: US law allows a business email with your address and an unsubscribe line). It goes Monday–Thursday 9:00–16:00 in the company’s own time zone (from its state or country), at least 15 minutes apart, best Revit confidence first. Never on Friday, Shabbat or Yom Tov (nor from 06:00 the day before), not on US federal holidays (USA) and not 24 December – 1 January. It goes to the named contact if the list has one, else the general address. English emails also count toward the daily email limit. Raise it slowly: many cold emails from a new domain can get it flagged.</p>
             <p class="small" style="margin-top:6px">Sent today: ${S.usToday || 0}.</p>
             <pre class="footer-preview" dir="ltr" style="margin-top:8px">${esc(usFooterText())}</pre>
             <p class="hint">Your name line is left out when the email is already signed with your name.</p>
@@ -1511,12 +1518,21 @@
             <p class="hint">Your name line is left out when the email is already signed with your name.</p>
             <p class="hint" style="margin-top:8px">The subject always starts with “פרסומת:”.</p>
           </section>
+          <section class="panel" id="block-form">
+            <div class="panel-head"><h2>Do-not-contact list</h2></div>
+            <label class="field"><span>Website domains, one per line (an email or web address also works: its domain is used)</span><textarea name="blockedExtra" class="tall" dir="ltr" spellcheck="false">${esc(s.blockedExtra || '')}</textarea></label>
+            <p class="hint" style="margin-top:8px">Companies on these domains are never imported and never emailed, by any button or automatic sending. Built in as well: Exyte, Yanai, DCX. Public mail domains (gmail.com …) can’t be added. ${(s.blockedExtra || '').split('\n').filter(Boolean).length} domains on the list.</p>
+            <p class="form-error" id="block-error"></p>
+            <div class="actions" style="margin-top:10px"><button class="btn primary" data-act="save-blocked">Save list</button></div>
+          </section>
           <section class="panel">
             <div class="panel-head"><h2>System</h2></div>
             <dl class="kv">
               <dt>Signed in as</dt><dd>${esc(S.me || S.email)}</dd>
               <dt>Emails last checked</dt><dd>${esc(fmtDateTime(S.lastSync) || 'Not yet')}</dd>
               <dt>Last backup</dt><dd>${esc(fmtDateTime(S.lastBackup) || 'Not yet (runs nightly)')}</dd>
+              <dt>Google sending quota</dt><dd>${S.quotaLeft >= 0 ? `${S.quotaLeft} recipients left today` : 'Not readable yet (run checkGmailQuota once in Apps Script)'}</dd>
+              <dt>Holiday stop</dt><dd>${S.restDay ? `Now: ${esc(S.restDay)}, nothing is sent.` : 'Sending allowed now.'} ${S.nextYomTov ? `Next Yom Tov: ${esc(S.nextYomTov.name)}, ${esc(S.nextYomTov.date.split('-').reverse().join('/'))} (stops from 12:00 the day before).` : '<b>The Yom Tov list has ended: add the next years in Code.gs.</b>'}</dd>
               <dt>Command inbox</dt><dd>${S.inbox && S.inbox.url ? `<a href="${esc(S.inbox.url)}" target="_blank" rel="noopener">Open folder</a>` : 'Created on the next check (within 15 min)'}
                 · last checked ${esc(fmtDateTime(S.inbox && S.inbox.lastRun) || 'not yet')}
                 ${S.inbox && S.inbox.lastSummary ? `<div class="small muted" dir="auto">${esc(S.inbox.lastSummary)}</div>` : ''}
@@ -1814,6 +1830,7 @@
 
   function batchModal() {
     if (isShabbat()) { toast('No sending on Shabbat. Batches can be sent from Sunday until Friday 12:00.', 'warn'); return; }
+    if (S.restDay && S.restDay !== 'Shabbat') { toast(`No sending on ${S.restDay} (from 12:00 the day before until the night after).`, 'warn'); return; }
     const limit = Number(S.settings.dailyLimit || 20);
     const left = Math.max(0, limit - S.sentToday);
     const avail = batchCandidates().length;
@@ -2141,8 +2158,22 @@
       err.textContent = '';
       el.disabled = true;
       try {
-        const r = await write('saveSettings', { senderNameEn: d.senderNameEn, senderAddressEn: d.senderAddressEn, usAuto: !!d.usAuto, usPerDay: d.usPerDay, usProductId: d.usProductId }, 'English emails saved');
+        const r = await write('saveSettings', { senderNameEn: d.senderNameEn, senderAddressEn: d.senderAddressEn, usAuto: !!d.usAuto, usOverflow: !!d.usOverflow, usPerDay: d.usPerDay, usProductId: d.usProductId }, 'English emails saved');
         if (r) toast(d.usAuto ? 'Automatic English emails are on' : 'English email settings saved');
+      } catch (e) { err.textContent = e.message; }
+      el.disabled = false;
+    },
+    'save-blocked': async el => {
+      const d = formData($('#block-form'));
+      const err = $('#block-error');
+      err.textContent = '';
+      el.disabled = true;
+      try {
+        const r = await write('saveSettings', { blockedExtra: d.blockedExtra || '' }, 'Do-not-contact list saved');
+        if (r) {
+          const bad = (r.blockedRefused || []);
+          toast(bad.length ? `List saved. Left out (not a company domain): ${bad.slice(0, 5).join(', ')}` : 'Do-not-contact list saved', bad.length ? 'warn' : undefined);
+        }
       } catch (e) { err.textContent = e.message; }
       el.disabled = false;
     },
