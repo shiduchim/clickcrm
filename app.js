@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_VERSION = '1.12.0';
+  const CLIENT_VERSION = '1.12.1';
   const CFG = window.CLICKCRM_CONFIG || {};
   const LS_TOKEN = 'clickcrm.token';
   const LS_OUTBOX = 'clickcrm.outbox';
@@ -256,11 +256,24 @@
   function dropOutbox(reqId) { S.outbox = S.outbox.filter(i => i.reqId !== reqId); saveOutbox(); }
 
   /** Saves a change. Returns server data, or null if it is kept on this device to retry later. Throws on a definite error. */
-  async function write(action, payload, label) {
+  // Quick reviews are saved one after another, in the order they were clicked.
+  let reviewChain = Promise.resolve();
+  async function write(action, payload, label, opts) {
     const item = { reqId: newReqId(), action, payload, label: label || 'Change', createdAt: Date.now() };
     S.outbox.push(item); saveOutbox();
     inflight.add(item.reqId); S.busy++; updateSyncPill();
+    let release = null;
+    if (opts && opts.inOrder) {
+      const prev = reviewChain;
+      reviewChain = new Promise(r => { release = r; });
+      await prev;
+    }
     try {
+      if (opts && opts.inOrder) {
+        const pos = S.outbox.indexOf(item);
+        const earlier = S.outbox.some((i, k) => k < pos && (i.action === 'reviewReply' || i.action === 'markBounced'));
+        if (earlier) { setTimeout(flushOutbox, 1500); return null; } // saved in order by the outbox
+      }
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
           const data = await api(action, payload, { reqId: item.reqId });
@@ -285,6 +298,7 @@
       return null;
     } finally {
       inflight.delete(item.reqId); S.busy--; updateSyncPill();
+      if (release) release();
     }
   }
 
@@ -415,7 +429,7 @@
     updateCounts(); render();
     toast(doneText);
     try {
-      await write(action, Object.assign({ lean: true }, payload), doneText);
+      await write(action, Object.assign({ lean: true }, payload), doneText, { inOrder: true });
       // Saved (or kept in the outbox to retry). Keep it hidden a little longer, so an older refresh can't bring it back.
       setTimeout(() => hiddenReplies.delete(id), 120000);
     } catch (e) {
@@ -668,7 +682,7 @@
     const s = S.settings;
     if (s.usPausedReason && s.usAuto !== 'TRUE') return `<p class="notice danger small">${esc(s.usPausedReason)} <a href="#/settings">Settings</a></p>`;
     if (s.usAuto === 'TRUE') {
-      return `<p class="notice calm small">Automatic US emails are on: ${S.usToday || 0} of ${esc(s.usPerDay || 15)} sent today. Each company gets one email, Monday–Thursday 9:00–16:00 in its own time zone (on Israel time: about 16:00 until 02:00), at least 30 minutes apart. Never on Friday or Shabbat. <a href="#/settings">Change</a></p>`;
+      return `<p class="notice calm small">Automatic US emails are on: ${S.usToday || 0} of ${esc(s.usPerDay || 15)} sent today. Each company gets one email, Monday–Thursday 9:00–16:00 in its own time zone (on Israel time: about 16:00 until 02:00), at least 15 minutes apart. Never on Friday or Shabbat. <a href="#/settings">Change</a></p>`;
     }
     return `<p class="small muted">Automatic US emails are off. <a href="#/settings">Turn them on in Settings</a>.</p>`;
   }
@@ -1472,7 +1486,7 @@
               <label class="field"><span>Product</span><select name="usProductId">
                 ${activeProducts().map(p => `<option value="${esc(p.id)}" ${p.id === (s.usProductId || 'p_clickto3d') ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
             </div>
-            <p class="hint" style="margin-top:8px">Each US or other-country company gets one English email (no consent request: US law allows a business email with your address and an unsubscribe line). It goes Monday–Thursday 9:00–16:00 in the company’s own time zone (from its state or country), at least 30 minutes apart, best Revit confidence first. Never on Friday or Shabbat. It goes to the named contact if the list has one, else the general address. English emails also count toward the daily email limit. Start low (about 15): many cold emails from a free Gmail address can get it flagged.</p>
+            <p class="hint" style="margin-top:8px">Each US or other-country company gets one English email (no consent request: US law allows a business email with your address and an unsubscribe line). It goes Monday–Thursday 9:00–16:00 in the company’s own time zone (from its state or country), at least 15 minutes apart, best Revit confidence first. Never on Friday or Shabbat. It goes to the named contact if the list has one, else the general address. English emails also count toward the daily email limit. Start low (about 15): many cold emails from a free Gmail address can get it flagged.</p>
             <p class="small" style="margin-top:6px">Sent today: ${S.usToday || 0}.</p>
             <pre class="footer-preview" dir="ltr" style="margin-top:8px">${esc(usFooterText())}</pre>
             <p class="hint">Your name line is left out when the email is already signed with your name.</p>
@@ -1934,7 +1948,8 @@
       </fieldset>` : ''}
       ${us ? `<label class="field"><span>Subject</span><input name="subject" dir="ltr"></label>
       <label class="field"><span>Email text</span><textarea name="body" class="tall" dir="ltr"></textarea></label>
-      <div><span class="small muted">Added automatically at the end</span><pre class="footer-preview" dir="ltr">${esc(usFooterText(true))}</pre></div>`
+      <div><span class="small muted">Added automatically at the end</span><pre class="footer-preview" dir="ltr">${esc(usFooterText(true))}</pre></div>
+      <label class="check"><input type="checkbox" name="confirm"><span>They asked for this. (Each English company normally gets one email only.)</span></label>`
       : `<label class="field"><span>Subject</span><div class="subject-row" dir="rtl"><span class="prefix">פרסומת:</span><input name="subject" dir="auto"></div></label>
       <label class="field"><span>Email text</span><textarea name="body" class="tall" dir="rtl"></textarea></label>
       <div><span class="small muted">Added automatically at the end</span><pre class="footer-preview" dir="rtl">${esc(footerText(true))}</pre></div>`}
@@ -1964,8 +1979,9 @@
         const d = formData(m);
         if (!d.subject || !d.body) { $('.send-status', m).className = 'send-status error'; $('.send-status', m).textContent = 'Write a subject and a text.'; return null; }
         if (/\{store\}|\{link\}/.test(d.body)) { $('.send-status', m).className = 'send-status error'; $('.send-status', m).textContent = 'A link is missing. Add it to the product (Products page) or remove the placeholder.'; return null; }
+        if (us && !d.confirm) { $('.send-status', m).className = 'send-status error'; $('.send-status', m).textContent = 'Tick the box: an English company gets a second email only if they asked for it.'; return null; }
         const cc = $$('[name=cc]:checked', m).map(x => x.value).filter(e => e !== d.to);
-        return { companyId: c.id, productId: d.productId, to: d.to, cc, subject: d.subject, body: d.body };
+        return { companyId: c.id, productId: d.productId, to: d.to, cc, subject: d.subject, body: d.body, confirm: !!d.confirm };
       }
     }, 'Product email sent');
   }
