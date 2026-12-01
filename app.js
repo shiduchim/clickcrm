@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_VERSION = '1.14.1';
+  const CLIENT_VERSION = '1.14.2';
   const CFG = window.CLICKCRM_CONFIG || {};
   const LS_TOKEN = 'clickcrm.token';
   const LS_OUTBOX = 'clickcrm.outbox';
@@ -740,7 +740,7 @@
     if (s.usPausedReason && s.usAuto !== 'TRUE') return `<p class="notice danger small">${esc(s.usPausedReason)} <a href="#/settings">Settings</a></p>`;
     if (s.usAuto === 'TRUE') {
       const ov = S.usAllowed && S.usAllowed.on;
-      return `<p class="notice calm small">Automatic English emails are on: ${S.usToday || 0} of ${esc(ov ? S.usAllowed.perDay : (s.usPerDay || 15))} sent today. ${ov ? 'No Israeli company is waiting, so the unused Israeli requests go to English emails today (also 07:00–19:00 in the company’s time zone, about one every 10 minutes).' : 'Each company gets one email, Monday–Thursday 9:00–16:00 in its own time zone (on Israel time: about 16:00 until 02:00), at least 15 minutes apart.'} Never on Friday, Shabbat or Yom Tov. <a href="#/settings">Change</a></p>`;
+      return `<p class="notice calm small">Automatic English emails are on: ${S.usToday || 0} of ${esc(ov ? S.usAllowed.perDay : (s.usPerDay || 15))} sent today. ${ov ? 'Israel has nothing more to send today, so English emails fill the rest of the daily limit (also outside working hours: Monday–Thursday 06:00–22:00 in the company’s time zone, about one every 10 minutes).' : 'Each company gets one email, Monday–Thursday 9:00–16:00 in its own time zone (on Israel time: about 16:00 until 02:00), at least 15 minutes apart.'} Never on Friday, Shabbat or Yom Tov. <a href="#/settings">Change</a></p>`;
     }
     return `<p class="small muted">Automatic US emails are off. <a href="#/settings">Turn them on in Settings</a>.</p>`;
   }
@@ -1548,8 +1548,8 @@
               <label class="field"><span>Product</span><select name="usProductId">
                 ${activeProducts().map(p => `<option value="${esc(p.id)}" ${p.id === (s.usProductId || 'p_clickto3d') ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
             </div>
-            <label class="check" style="margin-top:8px"><input type="checkbox" name="usOverflow" ${s.usOverflow !== 'NO' ? 'checked' : ''}><span>When no Israeli company is waiting for a consent request, use the unused Israeli requests for English emails (also outside the best hours: 07:00–19:00 in the company’s time zone, about one every 10 minutes)</span></label>
-            ${S.usAllowed && S.usAllowed.on ? `<p class="small" style="margin-top:6px">Today: up to ${S.usAllowed.perDay} English emails (${S.usAllowed.base} plus the unused Israeli requests).</p>` : ''}
+            <label class="check" style="margin-top:8px"><input type="checkbox" name="usOverflow" ${s.usOverflow !== 'NO' ? 'checked' : ''}><span>Fill the daily limit: when Israel has nothing more to send today, English emails use the rest of the daily email limit, also outside working hours (Monday–Thursday 06:00–22:00 in the company’s time zone, about one every 10 minutes)</span></label>
+            ${S.usAllowed && S.usAllowed.on ? `<p class="small" style="margin-top:6px">Today: up to ${S.usAllowed.perDay} English emails (the rest of the daily limit).</p>` : ''}
             <p class="hint" style="margin-top:8px">Each US or other-country company gets one English email (no consent request: US law allows a business email with your address and an unsubscribe line). It goes Monday–Thursday 9:00–16:00 in the company’s own time zone (from its state or country), at least 15 minutes apart, best Revit confidence first. Never on Friday, Shabbat or Yom Tov (nor from 06:00 the day before), not on US federal holidays (USA) and not 24 December – 1 January. It goes to the named contact if the list has one, else the general address. English emails also count toward the daily email limit. Raise it slowly: many cold emails from a new domain can get it flagged.</p>
             <p class="small" style="margin-top:6px">Sent today: ${S.usToday || 0}.</p>
             <pre class="footer-preview" dir="ltr" style="margin-top:8px">${esc(usFooterText())}</pre>
