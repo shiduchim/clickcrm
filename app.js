@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_VERSION = '1.12.1';
+  const CLIENT_VERSION = '1.13.0';
   const CFG = window.CLICKCRM_CONFIG || {};
   const LS_TOKEN = 'clickcrm.token';
   const LS_OUTBOX = 'clickcrm.outbox';
@@ -119,7 +119,7 @@
   function usFooterText(signed) {
     const s = S.settings;
     return ['--', signed ? null : (s.senderNameEn || '(your name in English)'), s.senderAddressEn || '(your postal address in English)',
-      [S.me, s.senderPhone].filter(Boolean).join(' | '), '',
+      [S.from, s.senderPhone].filter(Boolean).join(' | '), '',
       'This is a one-time promotional email about a Revit add-in.',
       'If you\'d rather not hear from me, reply "unsubscribe" and I won\'t write again.'].filter(l => l !== null).join('\n');
   }
@@ -137,13 +137,13 @@
     const us = c && isUs(c);
     return {
       company: c ? (us ? (c.nameEn || c.nameHe || '') : (c.nameHe || c.nameEn || '')) : '',
-      sender: (us ? S.settings.senderNameEn : S.settings.senderName) || S.settings.senderName || '', senderEmail: S.me || '',
+      sender: (us ? S.settings.senderNameEn : S.settings.senderName) || S.settings.senderName || '', senderEmail: S.from || S.me || '',
       product: p ? p.name : '', link: p ? p.website : '', store: p ? p.storeLink : ''
     };
   }
   function footerText(signed) {
     const s = S.settings;
-    const contact = [S.me, s.senderPhone].filter(Boolean).join(' | ');
+    const contact = [S.from, s.senderPhone].filter(Boolean).join(' | ');
     return ['--', signed ? null : (s.senderName || ''), s.senderAddress || '', contact, '',
       'קיבלתם הודעה זו כי הסכמתם לקבל ממני מידע.', 'להסרה, השיבו להודעה זו עם המילה "הסר".'].filter(l => l !== null).join('\n');
   }
@@ -183,11 +183,11 @@
   }
   function onCredential(resp) {
     try { setToken(resp.credential); } catch (e) { showSignin('Sign-in failed. Please try again.'); return; }
-    const allowed = String(CFG.ALLOWED_EMAIL || '').toLowerCase();
-    if (allowed && S.email !== allowed) {
+    const allowed = [].concat(CFG.ALLOWED_EMAILS || CFG.ALLOWED_EMAIL || []).map(x => String(x).toLowerCase());
+    if (allowed.length && allowed.indexOf(S.email) < 0) {
       const wrong = S.email;
       clearToken();
-      showSignin(`You signed in as ${wrong}. Choose ${allowed} instead.`);
+      showSignin(`You signed in as ${wrong}. Choose ${allowed[0]} instead.`);
       return;
     }
     $('#signin').hidden = true;
@@ -369,6 +369,8 @@
     S.products = b.products || [];
     S.settings = b.settings || {};
     S.me = b.me || S.email;
+    S.mine = (b.mine && b.mine.length ? b.mine : [S.me]).map(x => String(x).toLowerCase());
+    S.from = (b.settings && b.settings.senderEmail) || S.me;
     S.sentToday = b.sentToday || 0;
     S.autoToday = b.autoToday || 0;
     S.bouncesToday = b.bouncesToday || 0;
@@ -712,7 +714,7 @@
     const text = String(a.fullBody || a.body || '');
     const me = String(S.me || '').toLowerCase();
     const addr = (text.match(/[A-Za-z0-9][\w.+-]*@[\w-]+(?:\.[\w-]+)+/g) || [])
-      .map(x => x.toLowerCase()).find(x => x !== me && !/^(mailer-daemon|postmaster|microsoftexchange[0-9a-f]+)@|@googlemail\.com$|@google\.com$/.test(x)) || '';
+      .map(x => x.toLowerCase()).find(x => x !== me && !isMine(x) && !/^(mailer-daemon|postmaster|microsoftexchange[0-9a-f]+)@|@googlemail\.com$|@google\.com$/.test(x)) || '';
     const lines = text.split(/\n/).map(l => l.trim()).filter(Boolean);
     const why = lines.find(l => /not found|doesn.t exist|does not exist|no such user|unknown user|user unknown|invalid|rejected|blocked|quota|mailbox (is )?full|over quota|inactive|disabled|unable to receive|couldn.t be delivered|wasn.t delivered|not delivered|5\.\d\.\d|4\.\d\.\d/i.test(l)) || lines[0] || '';
     const soft = /quota|full|temporar|try again|delay|4\.\d\.\d/i.test(text) && !/5\.1\.1|not found|does not exist|no such user/i.test(text);
@@ -1079,7 +1081,9 @@
       .filter((m, k) => k === 0 || m.body || Object.keys(m.head).length);
   }
 
-  function isMe(addr) { return !!S.me && String(addr || '').toLowerCase().indexOf(S.me) >= 0; }
+  /** One of our own addresses (any address the CRM sends from, the old Gmail, or @clickto3d.com). */
+  function isMine(mail) { mail = String(mail || '').toLowerCase(); return !!mail && ((S.mine || []).indexOf(mail) >= 0 || /@clickto3d\.com$/.test(mail)); }
+  function isMe(addr) { return (String(addr || '').toLowerCase().match(/[^\s<>,;"]+@[^\s<>,;"]+/g) || []).some(isMine); }
 
   /** From / To / Cc / Subject as labelled rows. */
   function mailHead(h) {
@@ -1124,7 +1128,7 @@
     const found = new Map();
     const take = (mail, name, fromText) => {
       mail = String(mail || '').trim().toLowerCase().replace(/^[-._+]+/, '').replace(/[.,;:)]+$/, '');
-      if (!/^[^\s@<>]+@[^\s@<>]+\.[a-z]{2,}$/.test(mail) || mail === me || known.has(mail) || found.has(mail)) return;
+      if (!/^[^\s@<>]+@[^\s@<>]+\.[a-z]{2,}$/.test(mail) || mail === me || isMine(mail) || known.has(mail) || found.has(mail)) return;
       if (/^(mailer-daemon|postmaster|microsoftexchange[0-9a-f]+|no-?reply|donotreply)@/.test(mail)) return;
       const dom = mail.split('@')[1];
       if (!fromText && !doms.some(d => dom === d || dom.endsWith('.' + d))) return;
@@ -1425,10 +1429,12 @@
           <div class="panel-head"><h2>Sender details</h2></div>
           <div class="form-grid" id="settings-form">
             <label class="field full"><span>Your name (shown as the sender)</span><input name="senderName" dir="auto" value="${esc(s.senderName)}"></label>
+            <p class="hint full">All emails go out from <b dir="ltr">${esc(S.from)}</b>.</p>
+            ${s.sendFromWanted && S.from !== s.sendFromWanted ? `<div class="notice full">Gmail doesn’t list ${esc(s.sendFromWanted)} as a verified sending address, so emails go from ${esc(S.from)} for now. Check Gmail → Settings → Accounts → “Send mail as”.</div>` : ''}
             <label class="field full"><span>Postal address (required by law in product emails)</span><input name="senderAddress" dir="auto" value="${esc(s.senderAddress)}"></label>
             <label class="field"><span>Phone (optional)</span><input name="senderPhone" dir="ltr" value="${esc(s.senderPhone)}"></label>
             <label class="field"><span>Daily email limit</span><input name="dailyLimit" type="number" min="1" max="90" value="${esc(s.dailyLimit || 20)}"></label>
-            <p class="hint full">The limit counts consent requests and product emails. 10–20 a day keeps Gmail from flagging you as spam. Replies don’t count.</p>
+            <p class="hint full">The limit counts consent requests and product emails. 10–20 a day keeps Gmail from flagging you as spam. Replies count too, but are only stopped at 90.</p>
             <label class="field full"><span>Consent request subject</span><input name="consentSubject" dir="auto" value="${esc(s.consentSubject)}"></label>
             <label class="field full"><span>Consent request text</span><textarea name="consentBody" class="tall" dir="rtl">${esc(s.consentBody)}</textarea>
               <span class="hint">Keep it a plain question: no links, no product benefits, no “free”. Placeholders: {company} {sender} {senderEmail}</span></label>
