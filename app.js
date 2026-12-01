@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_VERSION = '1.14.0';
+  const CLIENT_VERSION = '1.14.1';
   const CFG = window.CLICKCRM_CONFIG || {};
   const LS_TOKEN = 'clickcrm.token';
   const LS_OUTBOX = 'clickcrm.outbox';
@@ -466,7 +466,58 @@
       if (route().id === id) $('#view').innerHTML = errorBox(e.message, 'reload-company');
     }
   }
+  /** Top-bar button: is automatic sending on, and how many emails went out today (all kinds together). */
+  function updateSendStatus() {
+    const el = $('#send-status');
+    if (!el) return;
+    const s = S.settings || {};
+    const limit = Number(s.dailyLimit || 20);
+    const il = s.autoSend === 'TRUE', en = s.usAuto === 'TRUE', pr = s.autoProduct === 'TRUE';
+    const paused = s.autoPausedReason || (s.usPausedReason && !en);
+    const enMax = S.usAllowed && S.usAllowed.on ? S.usAllowed.perDay : (s.usPerDay || 15);
+    let text, cls;
+    if (S.restDay) { text = `Sending paused: ${S.restDay}`; cls = 'pause'; }
+    else if (!il && !en && !pr) { text = 'Sending off'; cls = 'off'; }
+    else { text = `Sending on · ${S.sentToday || 0} of ${limit} today`; cls = paused ? 'pause' : 'on'; }
+    el.textContent = text;
+    el.className = 'send-status ' + cls;
+    el.title = [
+      `Israel consent requests: ${il ? 'on' : 'off'}, ${S.autoToday || 0} of ${s.autoPerDay || 0} today (Sun–Thu 08:00–17:00)`,
+      `English emails: ${en ? 'on' : 'off'}, ${S.usToday || 0} of ${enMax} today (Mon–Thu, company working hours)`,
+      `Product emails to "Yes" companies: ${pr ? 'on' : 'off'}, ${S.autoProductToday || 0} today`,
+      `All emails today: ${S.sentToday || 0} of ${limit}`,
+      paused ? 'Paused: ' + (s.autoPausedReason || s.usPausedReason) : '',
+      'Click to turn sending on or off'
+    ].filter(Boolean).join('\n');
+  }
+
+  /** The window behind the top-bar button: each kind of automatic sending with today's count and an on/off button. */
+  function sendingPanelHtml() {
+    const s = S.settings || {};
+    const limit = Number(s.dailyLimit || 20);
+    const enMax = S.usAllowed && S.usAllowed.on ? S.usAllowed.perDay : (s.usPerDay || 15);
+    const row = (kind, on, title, count, when) => `
+      <div class="send-row">
+        <div><b>${title}</b><div class="small muted">${count} · ${when}</div></div>
+        <span class="send-status ${on ? 'on' : 'off'}">${on ? 'On' : 'Off'}</span>
+        <button class="btn ${on ? '' : 'primary'}" data-act="toggle-sending" data-kind="${kind}" data-on="${on ? '' : '1'}">${on ? 'Turn off' : 'Turn on'}</button>
+      </div>`;
+    return `
+      ${S.restDay ? `<p class="notice small">Now: ${esc(S.restDay)}. Nothing is sent until it ends, whatever is on below.</p>` : ''}
+      ${s.autoPausedReason ? `<p class="notice small">${esc(s.autoPausedReason)}</p>` : ''}
+      ${s.usPausedReason && s.usAuto !== 'TRUE' ? `<p class="notice small">${esc(s.usPausedReason)}</p>` : ''}
+      ${row('il', s.autoSend === 'TRUE', 'Israel: consent requests', `${S.autoToday || 0} of ${esc(s.autoPerDay || 0)} today`, 'Sun–Thu 08:00–17:00')}
+      ${row('en', s.usAuto === 'TRUE', 'English emails (USA and other countries)', `${S.usToday || 0} of ${esc(enMax)} today`, 'Mon–Thu, the company’s working hours')}
+      ${row('pr', s.autoProduct === 'TRUE', 'Product emails to “Yes” companies', `${S.autoProductToday || 0} today`, 'Sun–Thu 08:00–17:00')}
+      <p class="small" style="margin-top:10px">All emails today: <b>${S.sentToday || 0} of ${limit}</b>. The numbers per day are in <a href="#/settings" data-act="close-modal">Settings</a>.</p>`;
+  }
+  function openSendingPanel() {
+    openModal('Automatic sending', `<div id="sending-panel">${sendingPanelHtml()}</div>`,
+      `<button class="btn" data-act="toggle-sending" data-kind="all" data-on="">Stop all</button><button class="btn primary" data-act="toggle-sending" data-kind="all" data-on="1">Turn all on</button>`);
+  }
+
   function updateCounts() {
+    updateSendStatus();
     const n = S.unread.length;
     $$('[data-count="unread"]').forEach(el => { el.textContent = n ? String(n) : ''; });
     document.title = n ? `(${n}) ClickCRM` : 'ClickCRM';
@@ -2066,6 +2117,30 @@
     'close-modal': () => closeModal(),
     'sign-out': () => signOut(),
     'toggle-translate': () => toggleTranslate(),
+    'sending-panel': () => openSendingPanel(),
+    'toggle-sending': async el => {
+      const s = S.settings || {};
+      const on = el.dataset.on === '1';
+      const kind = el.dataset.kind;
+      const p = {};
+      if (kind === 'il' || kind === 'all') p.autoSend = on;
+      if (kind === 'en' || kind === 'all') { p.usAuto = on; if (on) p.usProductId = s.usProductId; }
+      if (kind === 'pr' || kind === 'all') { p.autoProduct = on; if (on) p.autoProductId = s.autoProductId; }
+      const btns = Array.from(document.querySelectorAll('#modal-root [data-act="toggle-sending"]'));
+      btns.forEach(b => { b.disabled = true; });
+      const err = document.querySelector('#modal-root .form-error');
+      if (err) err.textContent = '';
+      try {
+        const r = await write('saveSettings', p, on ? 'Sending turned on' : 'Sending turned off');
+        if (r) toast(on ? 'Sending is on' : 'Sending is off');
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+      const box = document.getElementById('sending-panel');
+      if (box) box.innerHTML = sendingPanelHtml();
+      btns.forEach(b => { b.disabled = false; });
+      updateSendStatus();
+    },
     'check-replies': async (el) => {
       el.disabled = true;
       try {

@@ -106,6 +106,19 @@ pre { font-family: var(--font); white-space: pre-wrap; margin: 0; }
 .search-results .sr-empty { padding: 12px; color: var(--muted); }
 
 .sync-pill { font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
+.send-status {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 0.82rem;
+  white-space: nowrap; text-decoration: none; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+}
+.send-status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--st-none); }
+.send-status.on { background: var(--st-yes-bg); color: var(--st-yes); border-color: transparent; }
+.send-status.on::before { background: var(--st-yes); }
+.send-status.pause { background: var(--st-sent-bg); color: var(--st-sent); border-color: transparent; }
+.send-status.pause::before { background: var(--st-sent); }
+.send-status.off { color: var(--muted); }
+button.send-status { cursor: pointer; font: inherit; font-size: 0.82rem; }
+.send-row { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.send-row .send-status { pointer-events: none; }
 .sync-pill.warn { color: var(--st-sent); }
 .sync-pill.busy::before {
   content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%;
@@ -378,6 +391,7 @@ table.preview tr.skip td { color: var(--muted); }
   .topbar { padding: 8px 12px; flex-wrap: wrap; }
   .topbar .btn { min-height: 40px; }
   .sync-pill { order: 3; width: 100%; }
+  .send-status { order: 2; }
   .view { padding: 16px 12px calc(96px + env(safe-area-inset-bottom, 0px)); }
   .banner { margin: 10px 12px 0; }
   .tabbar {
