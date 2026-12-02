@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_VERSION = '1.14.3';
+  const CLIENT_VERSION = '1.14.4';
   const CFG = window.CLICKCRM_CONFIG || {};
   const LS_TOKEN = 'clickcrm.token';
   const LS_OUTBOX = 'clickcrm.outbox';
@@ -288,6 +288,7 @@
             return null;
           }
           if (e.code === 'UNKNOWN') { dropOutbox(item.reqId); throw e; }
+          if (e.code === 'REST') { showRest(e.message); return null; } // kept on this device, saved after Shabbat / Yom Tov
           if (e.unknown || e.code === 'BUSY') {
             if (attempt < 2) { await sleep(1500 * (attempt + 1)); continue; }
             toast('Not saved yet. It is kept on this device and will be saved automatically.', 'warn');
@@ -323,7 +324,7 @@
             toast(`“${item.label}” could not be confirmed. Please check it and do it again if needed.`, 'warn');
             continue;
           }
-          if (e.unknown || e.code === 'BUSY' || e.code === 'AUTH' || e.code === 'FORBIDDEN') break;
+          if (e.unknown || e.code === 'BUSY' || e.code === 'AUTH' || e.code === 'FORBIDDEN' || e.code === 'REST') break;
           dropOutbox(item.reqId);
           toast(`“${item.label}” could not be saved: ${e.message}`, 'error');
         } finally {
@@ -337,7 +338,7 @@
 
   function updateSyncPill() {
     const el = $('#sync-pill');
-    if (!el) return;
+    if (!el || S.resting) return;
     el.className = 'sync-pill';
     if (S.busy > 0) { el.classList.add('busy'); el.textContent = 'Saving…'; return; }
     const waiting = S.outbox.length;
@@ -457,6 +458,7 @@
   async function refreshAll(silent) {
     try {
       const data = await api('bootstrap');
+      S.resting = false; // the CRM is open again
       applyBoot(data.boot);
       S.fromCache = false;
       try { localStorage.setItem(LS_BOOT, JSON.stringify({ v: CLIENT_VERSION, user: S.email || '', at: Date.now(), boot: data.boot })); }
@@ -471,6 +473,7 @@
       if (a && a.closest && a.closest('#view') && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
       render();
     } catch (e) {
+      if (e.code === 'REST') { showRest(e.message); return; }
       if (!silent) throw e;
     }
   }
@@ -485,7 +488,7 @@
   /** Top-bar button: is automatic sending on, and how many emails went out today (all kinds together). */
   function updateSendStatus() {
     const el = $('#send-status');
-    if (!el) return;
+    if (!el || S.resting) return;
     const s = S.settings || {};
     const limit = Number(s.dailyLimit || 20);
     const il = s.autoSend === 'TRUE', en = s.usAuto === 'TRUE', pr = s.autoProduct === 'TRUE';
@@ -547,6 +550,7 @@
   }
   function go(hash) { if (location.hash === hash) onRoute(); else location.hash = hash; }
   function onRoute() {
+    if (S.resting) return; // Shabbat / Yom Tov message stays
     const r = route();
     if (r.name === 'company') {
       if (!S.bundle || S.bundle.company.id !== r.id) { S.bundle = null; loadCompany(r.id); }
@@ -557,7 +561,7 @@
   }
 
   function render() {
-    if (!S.loaded) return;
+    if (!S.loaded || S.resting) return;
     const r = route();
     $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === r.name || (r.name === 'company' && a.dataset.nav === 'companies')));
     const view = $('#view');
@@ -2422,6 +2426,17 @@
       return true;
     } catch (e) { return false; }
   }
+  /** Shabbat / Yom Tov: the CRM rests. Only this message is shown, no data. */
+  function showRest(msg) {
+    S.resting = true;
+    const title = /Shabbat/.test(msg) ? 'Shabbat Shalom' : 'Chag Sameach';
+    $('#view').innerHTML = `<div class="rest-box"><h1>${title}</h1><p dir="auto">${esc(msg)}</p></div>`;
+    $('#banner').hidden = true;
+    const st = $('#send-status');
+    if (st) { st.className = 'send-status pause'; st.textContent = /Shabbat/.test(msg) ? 'Paused: Shabbat' : 'Paused: Yom Tov'; st.title = msg; }
+    const pill = $('#sync-pill');
+    if (pill) { pill.className = 'sync-pill'; pill.textContent = ''; }
+  }
   async function startApp() {
     $('#app').hidden = false;
     $('#signin').hidden = true;
@@ -2429,11 +2444,13 @@
     if (!cached) $('#view').innerHTML = '<div class="loading">Loading your CRM…</div>';
     try {
       await refreshAll();
+      if (S.resting) return;
       updateSyncPill();
       if (!cached) onRoute();
       flushOutbox();
     } catch (e) {
       if (e.code === 'AUTH' || e.code === 'FORBIDDEN') return;
+      if (e.code === 'REST') { showRest(e.message); return; }
       if (cached) { updateSyncPill(); toast('Couldn’t update: showing the data saved on this device. ' + e.message, 'warn'); return; }
       $('#view').innerHTML = errorBox(e.code === 'CONFIG' ? e.message : 'Couldn’t load the CRM: ' + e.message, 'retry-start');
     }

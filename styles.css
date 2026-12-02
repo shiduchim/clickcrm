@@ -495,3 +495,6 @@ body.country-us .country-tag { background: #0E7C7B; color: #fff; }
 .bounce-box { margin: 6px 0 4px; display: grid; gap: 2px; }
 .bounce-full { margin-top: 8px; }
 .bounce-full summary { cursor: pointer; color: var(--muted); }
+
+.rest-box { max-width: 520px; margin: 48px auto; text-align: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 28px 20px; }
+.rest-box h1 { font-size: 1.4rem; margin: 0 0 8px; }
