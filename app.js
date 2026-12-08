@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_VERSION = '1.14.4';
+  const CLIENT_VERSION = '1.15.0';
   const CFG = window.CLICKCRM_CONFIG || {};
   const LS_TOKEN = 'clickcrm.token';
   const LS_OUTBOX = 'clickcrm.outbox';
@@ -388,6 +388,7 @@
     S.autoProductToday = b.autoProductToday || 0;
     S.usToday = b.usToday || 0;
     S.usAllowed = b.usAllowedToday || null;
+    S.follow = b.follow || null;
     S.quotaLeft = b.quotaLeft === undefined ? -1 : b.quotaLeft;
     S.restDay = b.restDay || '';
     S.nextYomTov = b.nextYomTov || null;
@@ -736,15 +737,49 @@
       (!allowed || allowed.indexOf(c.revitConfidence) >= 0));
   }
 
-  function productQueue(pid) {
+  // Same rule as the server (nextFor_): new companies get the all-add-ins email; the others one email about
+  // the add-ins they haven't heard of (the product whose email covers exactly those).
+  function coversOf(p) { return String((p && p.covers) || '').split(',').map(x => x.trim()).filter(Boolean); }
+  function lineup() { return activeProducts().filter(p => !coversOf(p).length); }
+  function prodSet(p) { const c = coversOf(p); return c.length ? c : [p.id]; }
+  function hasText(p, en) { return en ? !!(String(p.pitchSubjectEn || '').trim() && String(p.pitchBodyEn || '').trim()) : !!(String(p.pitchSubject || '').trim() && String(p.pitchBody || '').trim()); }
+  function heardOf(c, out) {
+    let ps = {};
+    if (c.productStatus && typeof c.productStatus === 'object') ps = c.productStatus;
+    else { try { ps = JSON.parse(c.productStatus || '{}') || {}; } catch (e) { /* ignore */ } }
+    const h = {};
+    const add = id => { if (!id) return; h[id] = true; coversOf(productById(id)).forEach(x => { h[x] = true; }); };
+    Object.keys(ps).forEach(k => { if (ps[k]) add(k); });
+    (out || []).forEach(a => { if (a.kind === 'product') add(a.productId); });
+    return h;
+  }
+  function nextFor(c, out) {
+    const s = S.settings || {};
+    const en = isUs(c);
+    const h = heardOf(c, out);
+    if (!Object.keys(h).length) {
+      const fp = productById(en ? s.usProductId : (s.autoFirstProductId || s.autoProductId));
+      return fp && fp.active === 'TRUE' && hasText(fp, en) ? { first: true, prod: fp } : null;
+    }
+    const missing = lineup().filter(p => !h[p.id]).map(p => p.id);
+    if (!missing.length) return null;
+    const key = missing.slice().sort().join(',');
+    const match = activeProducts().find(p => hasText(p, en) && prodSet(p).slice().sort().join(',') === key);
+    return match ? { prod: match, missing } : { need: missing };
+  }
+  function productQueue() {
     const unreadCo = new Set(S.unread.filter(a => a.type === 'email_in').map(a => a.companyId));
     const ready = [], manual = [];
     S.companies.forEach(c => {
-      if (isArchived(c) || isUs(c) || status(c) !== CONSENT.YES) return;
-      if ((c.productStatus || {})[pid] || unreadCo.has(c.id)) return;
-      ready.push(c); // the server sends to the chosen people ("Gets emails") or the company address
+      if (isArchived(c) || isUs(c) || status(c) !== CONSENT.YES || unreadCo.has(c.id)) return;
+      const nx = nextFor(c);
+      if (nx && nx.prod) ready.push(c);
     });
     return { ready, manual };
+  }
+  /** "3 companies need an email about ClickToSection and ClickPrint" lines (from the server's count). */
+  function followNeedLines(groups) {
+    return (groups || []).map(g => `<p class="notice small" style="margin-top:6px">${g.count} ${g.count === 1 ? 'company has' : 'companies have'} not heard about ${esc(g.names.join(' and '))}, and no product email covers exactly ${g.names.length > 1 ? 'these' : 'this one'}. Add one on the Products page (its “covers” list: ${esc(g.names.join(', '))}), and they get it automatically.</p>`).join('');
   }
 
   function autoLine() {
@@ -767,9 +802,8 @@
   function autoProductLine() {
     const s = S.settings;
     if (s.autoProduct !== 'TRUE') return '';
-    const p = productById(s.autoProductId);
-    const q = productQueue(s.autoProductId);
-    return `<p class="notice calm small">Automatic ${esc(p ? p.name : 'product')} emails are on: ${S.autoProductToday || 0} sent today, ${q.ready.length} waiting${q.manual.length ? `, ${q.manual.length} for you to send by hand` : ''}. <a href="#/settings">Change</a></p>`;
+    const q = productQueue();
+    return `<p class="notice calm small">Automatic product emails are on: ${S.autoProductToday || 0} sent today, ${q.ready.length} waiting. <a href="#/settings">Change</a></p>`;
   }
 
   function replyCard(a) {
@@ -1248,18 +1282,22 @@
   /** What we have sent this company: kind, date, to (and Cc). Newest first. */
   /** For a "Yes" company that hasn't had the automatic product yet: when will it go, to whom, or what holds it back. */
   function productNextLine(c, out) {
-    if (!c || !c.id || isUs(c) || status(c) !== CONSENT.YES || isArchived(c)) return '';
+    if (!c || !c.id || isArchived(c)) return '';
     const s = S.settings || {};
-    const pid = s.autoProductId || ((activeProducts()[0] || {}).id) || '';
-    const prod = productById(pid);
-    if (!prod) return '';
-    let ps = {};
-    if (c.productStatus && typeof c.productStatus === 'object') ps = c.productStatus;
-    else { try { ps = JSON.parse(c.productStatus || '{}') || {}; } catch (e) { /* ignore */ } }
-    if (ps[pid] || out.some(a => a.kind === 'product' && a.productId === pid)) return '';
-    let prod2 = prod;
-    if (s.autoFirstProductId && s.autoFirstProductId !== pid && !Object.keys(ps).some(k => ps[k]) && !out.some(a => a.kind === 'product')) {
-      prod2 = productById(s.autoFirstProductId) || prod;
+    const st = status(c);
+    const en = isUs(c);
+    if (!en && st !== CONSENT.YES) return '';
+    if (en && st !== CONSENT.SENT && st !== CONSENT.YES) return '';
+    const nx = nextFor(c, out);
+    if (!nx) return '';
+    if (nx.need) {
+      const names = nx.need.map(id => (productById(id) || {}).name || id).join(' and ');
+      return `<div class="sent-next is-held" dir="auto"><span>Not heard about ${esc(names)} yet. No product email covers exactly ${nx.need.length > 1 ? 'these' : 'this one'}: add one on the Products page.</span></div>`;
+    }
+    const prod2 = nx.prod;
+    if (en) {
+      if (nx.first) return '';
+      return `<div class="sent-next" dir="auto"><span>Next: ${esc(prod2.name)}. It goes automatically once every new English company has had its first email (Monday–Thursday, not within 14 days of the last email${st === CONSENT.SENT ? ', and not if they wrote back' : ''}).</span></div>`;
     }
     const people = S.people.filter(p => p.companyId === c.id && p.deleted !== 'TRUE');
     const ids = contactIds(people);
@@ -1270,7 +1308,7 @@
     const send = `<button class="btn small" data-act="compose-product" data-id="${esc(c.id)}">Send now</button>`;
     let text;
     if (unread) text = `${esc(prod2.name)} is waiting: ${plural(unread, 'unread reply', 'unread replies')}. Mark ${unread > 1 ? 'them' : 'it'} as read and it goes automatically to ${esc(who)}.`;
-    else if (s.autoProduct === 'TRUE' && s.autoProductId === pid) text = `${esc(prod2.name)} will go automatically to ${esc(who)} (Sun–Thu 08:00–17:00, one every 10 minutes).`;
+    else if (s.autoProduct === 'TRUE') text = `${esc(prod2.name)} will go automatically to ${esc(who)} (Sun–Thu 08:00–17:00, one every 10 minutes).`;
     else text = `${esc(prod2.name)} not sent yet. Automatic product emails are off; it will go to ${esc(who)} when you send it.`;
     return `<div class="sent-next ${unread ? 'is-held' : ''}" dir="auto"><span>${text}</span>${unread ? '' : send}</div>`;
   }
@@ -1538,17 +1576,16 @@
             <div class="panel-head"><h2>Automatic product emails</h2></div>
             ${(() => {
               const prods = activeProducts();
-              const pid = s.autoProductId || (prods[0] && prods[0].id) || '';
-              const q = productQueue(pid);
+              const pid = s.autoFirstProductId || s.autoProductId || (prods[0] && prods[0].id) || '';
+              const q = productQueue();
+              const f = (S.follow && S.follow.il) || null;
               return `
               <label class="check"><input type="checkbox" name="autoProduct" ${s.autoProduct === 'TRUE' ? 'checked' : ''}><span>Send the product email automatically to companies that said yes</span></label>
-              <label class="field" style="margin-top:8px"><span>Product</span><select name="autoProductId">
+              <label class="field" style="margin-top:8px"><span>Email for companies that got no product email yet (the one about all your add-ins)</span><select name="autoProductId">
                 ${prods.map(p => `<option value="${esc(p.id)}" ${p.id === pid ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
-              <label class="field" style="margin-top:8px"><span>Companies that got no product email yet get</span><select name="autoFirstProductId">
-                <option value="" ${!s.autoFirstProductId ? 'selected' : ''}>The same product</option>
-                ${prods.map(p => `<option value="${esc(p.id)}" ${p.id === s.autoFirstProductId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
-              <p class="hint" style="margin-top:8px">One email every 10 minutes, Sunday–Thursday 08:00–17:00, using the product’s pitch text. It goes to the address that said yes. Each company gets it once. Companies with an unread reply wait until you review it.</p>
-              <p class="small" style="margin-top:6px">Waiting: ${q.ready.length}. Sent automatically today: ${S.autoProductToday || 0}.</p>
+              <p class="hint" style="margin-top:8px">New “Yes” companies get this email first. Companies that already heard about some add-ins then get one email about the ones they haven’t heard of: the product whose email covers exactly those add-ins (a single add-in, or one with a “covers” list). When you add a new add-in, everyone who has the others gets its email. One email every 10 minutes, Sunday–Thursday 08:00–17:00. Companies with an unread reply wait until you review it. Israel always goes before English emails.</p>
+              <p class="small" style="margin-top:6px">Waiting: ${q.ready.length}${f ? ` (${f.first} first emails, ${f.follow} about add-ins they haven’t heard of)` : ''}. Sent automatically today: ${S.autoProductToday || 0}.</p>
+              ${followNeedLines(f && f.need)}
               ${q.manual.length ? `<p class="small" style="margin-top:6px">Send these yourself, because you added people there (choose who gets it): ${q.manual.map(c => `<a href="#/company/${encodeURIComponent(c.id)}" dir="auto">${esc(primaryName(c))}</a>`).join(', ')}</p>` : ''}
               ${!s.senderAddress ? '<p class="notice danger small" style="margin-top:6px">Add your postal address on the left first. It’s required in product emails.</p>' : ''}
               <p class="form-error" id="autoprod-error"></p>
@@ -1565,13 +1602,15 @@
             <label class="check" style="margin-top:8px"><input type="checkbox" name="usAuto" ${s.usAuto === 'TRUE' ? 'checked' : ''}><span>Send the English email automatically (USA and other countries)</span></label>
             <div class="form-grid" style="margin-top:8px">
               <label class="field"><span>English emails per day (USA and other countries)</span><input name="usPerDay" type="number" min="1" max="40" value="${esc(s.usPerDay || 15)}"></label>
-              <label class="field"><span>Product</span><select name="usProductId">
+              <label class="field"><span>First email (the one about all your add-ins)</span><select name="usProductId">
                 ${activeProducts().map(p => `<option value="${esc(p.id)}" ${p.id === (s.usProductId || 'p_clickto3d') ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
             </div>
             <label class="check" style="margin-top:8px"><input type="checkbox" name="usOverflow" ${s.usOverflow !== 'NO' ? 'checked' : ''}><span>Fill the daily limit: when Israel has nothing more to send today, English emails use the rest of the daily email limit, also outside working hours (Monday–Thursday 06:00–22:00 in the company’s time zone, about one every 10 minutes)</span></label>
             ${S.usAllowed && S.usAllowed.on ? `<p class="small" style="margin-top:6px">Today: up to ${S.usAllowed.perDay} English emails (the rest of the daily limit).</p>` : ''}
             <p class="hint" style="margin-top:8px">Each US or other-country company gets one English email (no consent request: US law allows a business email with your address and an unsubscribe line). It goes Monday–Thursday 9:00–16:00 in the company’s own time zone (from its state or country), at least 15 minutes apart, best Revit confidence first. Never on Friday, Shabbat or Yom Tov (nor from 06:00 the day before), not on US federal holidays (USA) and not 24 December – 1 January. It goes to the named contact if the list has one, else the general address. English emails also count toward the daily email limit. Raise it slowly: many cold emails from a new domain can get it flagged.</p>
-            <p class="small" style="margin-top:6px">Sent today: ${S.usToday || 0}.</p>
+            <p class="hint" style="margin-top:8px">Follow-ups: once every new company has had its first email, companies that heard about only some add-ins get one email about the ones they haven’t heard of (the product whose email covers exactly those). Same days and hours, not within 14 days of the last email, and not to companies that wrote back (unless “Interested”), said no or unsubscribed.</p>
+            <p class="small" style="margin-top:6px">Sent today: ${S.usToday || 0}.${S.follow && S.follow.en ? ` New companies waiting for their first email: ${S.follow.en.firstLeft}. Follow-ups ready${S.follow.en.firstLeft ? ' (they start when that is 0)' : ''}: ${S.follow.en.follow}.` : ''}</p>
+            ${followNeedLines(S.follow && S.follow.en && S.follow.en.need)}
             <pre class="footer-preview" dir="ltr" style="margin-top:8px">${esc(usFooterText())}</pre>
             <p class="hint">Your name line is left out when the email is already signed with your name.</p>
             <p class="form-error" id="us-error"></p>
@@ -2317,7 +2356,7 @@
       err.textContent = '';
       el.disabled = true;
       try {
-        const r = await write('saveSettings', { autoProduct: !!d.autoProduct, autoProductId: d.autoProductId, autoFirstProductId: d.autoFirstProductId || '' }, 'Automatic product emails saved');
+        const r = await write('saveSettings', { autoProduct: !!d.autoProduct, autoProductId: d.autoProductId, autoFirstProductId: '' }, 'Automatic product emails saved');
         if (r) toast(d.autoProduct ? 'Automatic product emails are on' : 'Automatic product emails are off');
       } catch (e) { err.textContent = e.message; }
       el.disabled = false;
