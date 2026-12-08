@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_VERSION = '1.15.0';
+  const CLIENT_VERSION = '1.16.0';
   const CFG = window.CLICKCRM_CONFIG || {};
   const LS_TOKEN = 'clickcrm.token';
   const LS_OUTBOX = 'clickcrm.outbox';
@@ -64,7 +64,10 @@
     if (!d && email && email.indexOf('@') > 0) d = email.split('@')[1].toLowerCase();
     return d;
   }
-  function fill(tpl, ctx) { return String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (ctx[k] !== undefined ? ctx[k] : m)); }
+  function fill(tpl, ctx) {
+    const out = String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (ctx[k] !== undefined ? ctx[k] : m));
+    return /\{hanukkah\}/.test(String(tpl || '')) ? out.replace(/\n{3,}/g, '\n\n') : out;
+  }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
   function primaryName(c) { return c.nameHe || c.nameEn || '(no name)'; }
@@ -81,7 +84,8 @@
     CA: 'Canada', MX: 'Mexico', BR: 'Brazil', CL: 'Chile', CO: 'Colombia', PE: 'Peru', UY: 'Uruguay', CR: 'Costa Rica', PA: 'Panama',
     EC: 'Ecuador', BO: 'Bolivia', HN: 'Honduras', SV: 'El Salvador', NI: 'Nicaragua', DO: 'Dominican Republic', GB: 'United Kingdom',
     IE: 'Ireland', AU: 'Australia', NZ: 'New Zealand', ZA: 'South Africa', IN: 'India', SG: 'Singapore', PH: 'Philippines',
-    AE: 'United Arab Emirates', WS: 'Samoa', TO: 'Tonga', VU: 'Vanuatu', SB: 'Solomon Islands', OT: 'Other country' };
+    AE: 'United Arab Emirates', WS: 'Samoa', TO: 'Tonga', VU: 'Vanuatu', SB: 'Solomon Islands',
+    BE: 'Belgium', NL: 'Netherlands', ES: 'Spain', CH: 'Switzerland', OT: 'Other country' };
   function countryCode(c) {
     const t = String((c && c.country) || '').trim().toUpperCase();
     if (!t || t === 'IL' || t === 'ISRAEL') return 'IL';
@@ -139,7 +143,8 @@
     return {
       company: c ? (us ? (c.nameEn || c.nameHe || '') : (c.nameHe || c.nameEn || '')) : '',
       sender: (us ? S.settings.senderNameEn : S.settings.senderName) || S.settings.senderName || '', senderEmail: S.from || S.me || '',
-      product: p ? p.name : '', link: p ? p.website : '', store: p ? p.storeLink : ''
+      product: p ? p.name : '', link: p ? p.website : '', store: p ? p.storeLink : '',
+      hanukkah: us && String((c && c.notes) || '').indexOf('[Jewish-community firm]') < 0 ? (S.settings.hanukkahText || '') : ''
     };
   }
   function footerText(signed) {
@@ -747,10 +752,15 @@
     let ps = {};
     if (c.productStatus && typeof c.productStatus === 'object') ps = c.productStatus;
     else { try { ps = JSON.parse(c.productStatus || '{}') || {}; } catch (e) { /* ignore */ } }
+    // An email counts for what it covered when it was sent (same as the server's heardMap_).
     const h = {};
-    const add = id => { if (!id) return; h[id] = true; coversOf(productById(id)).forEach(x => { h[x] = true; }); };
-    Object.keys(ps).forEach(k => { if (ps[k]) add(k); });
-    (out || []).forEach(a => { if (a.kind === 'product') add(a.productId); });
+    const hist = (S.settings && S.settings.coversHistory) || [];
+    const coversAt = (id, date) => {
+      const x = hist.find(r => r.id === id && String(date || '') < r.until);
+      return x ? x.covers : coversOf(productById(id));
+    };
+    Object.keys(ps).forEach(k => { if (ps[k]) h[k] = true; });
+    (out || []).forEach(a => { if (a.kind === 'product' && a.productId) { h[a.productId] = true; coversAt(a.productId, a.date).forEach(x => { h[x] = true; }); } });
     return h;
   }
   function nextFor(c, out) {
@@ -1297,7 +1307,7 @@
     const prod2 = nx.prod;
     if (en) {
       if (nx.first) return '';
-      return `<div class="sent-next" dir="auto"><span>Next: ${esc(prod2.name)}. It goes automatically once every new English company has had its first email (Monday–Thursday, not within 14 days of the last email${st === CONSENT.SENT ? ', and not if they wrote back' : ''}).</span></div>`;
+      return `<div class="sent-next" dir="auto"><span>Next: ${esc(prod2.name)}. It goes automatically once every new English company has had its first email (Monday–Thursday${S.settings.pushUntil ? '' : ', not within 14 days of the last email'}${st === CONSENT.SENT ? ', and not if they wrote back' : ''}).</span></div>`;
     }
     const people = S.people.filter(p => p.companyId === c.id && p.deleted !== 'TRUE');
     const ids = contactIds(people);
@@ -1547,7 +1557,7 @@
             ${s.sendFromWanted && S.from !== s.sendFromWanted ? `<div class="notice full">Gmail doesn’t list ${esc(s.sendFromWanted)} as a verified sending address, so emails go from ${esc(S.from)} for now. Check Gmail → Settings → Accounts → “Send mail as”.</div>` : ''}
             <label class="field full"><span>Postal address (required by law in product emails)</span><input name="senderAddress" dir="auto" value="${esc(s.senderAddress)}"></label>
             <label class="field"><span>Phone (optional)</span><input name="senderPhone" dir="ltr" value="${esc(s.senderPhone)}"></label>
-            <label class="field"><span>Daily email limit</span><input name="dailyLimit" type="number" min="1" max="150" value="${esc(s.dailyLimit || 20)}"></label>
+            <label class="field"><span>Daily email limit</span><input name="dailyLimit" type="number" min="1" max="250" value="${esc(s.dailyLimit || 20)}"></label>
             <p class="hint full">The limit counts consent requests and product emails. 10–20 a day keeps Gmail from flagging you as spam. Replies count too, but are only stopped at 150. Raise slowly (85 → 100 → 150) while bounces stay low.</p>
             <label class="field full"><span>Consent request subject</span><input name="consentSubject" dir="auto" value="${esc(s.consentSubject)}"></label>
             <label class="field full"><span>Consent request text</span><textarea name="consentBody" class="tall" dir="rtl">${esc(s.consentBody)}</textarea>
@@ -1608,6 +1618,7 @@
             <label class="check" style="margin-top:8px"><input type="checkbox" name="usOverflow" ${s.usOverflow !== 'NO' ? 'checked' : ''}><span>Fill the daily limit: when Israel has nothing more to send today, English emails use the rest of the daily email limit, also outside working hours (Monday–Thursday 06:00–22:00 in the company’s time zone, about one every 10 minutes)</span></label>
             ${S.usAllowed && S.usAllowed.on ? `<p class="small" style="margin-top:6px">Today: up to ${S.usAllowed.perDay} English emails (the rest of the daily limit).</p>` : ''}
             <p class="hint" style="margin-top:8px">Each US or other-country company gets one English email (no consent request: US law allows a business email with your address and an unsubscribe line). It goes Monday–Thursday 9:00–16:00 in the company’s own time zone (from its state or country), at least 15 minutes apart, best Revit confidence first. Never on Friday, Shabbat or Yom Tov (nor from 06:00 the day before), not on US federal holidays (USA) and not 24 December – 1 January. It goes to the named contact if the list has one, else the general address. English emails also count toward the daily email limit. Raise it slowly: many cold emails from a new domain can get it flagged.</p>
+            ${S.settings.pushUntil ? `<p class="notice calm small" style="margin-top:8px">Hanukkah push until Friday 12:00 Israel time: English emails carry the Hanukkah message, go up to 4 per 10 minutes in the wider hours (06:00–22:00 company time), follow-ups skip the 14-day wait, and only the daily email limit counts (Israel’s room is kept). After that everything goes back to normal by itself, without the Hanukkah message.</p>` : ''}
             <p class="hint" style="margin-top:8px">Follow-ups: once every new company has had its first email, companies that heard about only some add-ins get one email about the ones they haven’t heard of (the product whose email covers exactly those). Same days and hours, not within 14 days of the last email, and not to companies that wrote back (unless “Interested”), said no or unsubscribed.</p>
             <p class="small" style="margin-top:6px">Sent today: ${S.usToday || 0}.${S.follow && S.follow.en ? ` New companies waiting for their first email: ${S.follow.en.firstLeft}. Follow-ups ready${S.follow.en.firstLeft ? ' (they start when that is 0)' : ''}: ${S.follow.en.follow}.` : ''}</p>
             ${followNeedLines(S.follow && S.follow.en && S.follow.en.need)}
