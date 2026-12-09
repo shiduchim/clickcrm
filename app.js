@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_VERSION = '1.16.0';
+  const CLIENT_VERSION = '1.16.2';
   const CFG = window.CLICKCRM_CONFIG || {};
   const LS_TOKEN = 'clickcrm.token';
   const LS_OUTBOX = 'clickcrm.outbox';
@@ -395,6 +395,7 @@
     S.usAllowed = b.usAllowedToday || null;
     S.follow = b.follow || null;
     S.quotaLeft = b.quotaLeft === undefined ? -1 : b.quotaLeft;
+    S.quotaWarning = b.quotaWarning || '';
     S.restDay = b.restDay || '';
     S.nextYomTov = b.nextYomTov || null;
     S.lastSync = b.lastSync || '';
@@ -503,6 +504,8 @@
     let text, cls;
     if (S.restDay) { text = `Sending paused: ${S.restDay}`; cls = 'pause'; }
     else if (!il && !en && !pr) { text = 'Sending off'; cls = 'off'; }
+    else if (S.quotaLeft < 0) { text = 'Sending waits: Google quota not readable'; cls = 'pause'; }
+    else if (S.quotaLeft === 0) { text = `Sending waits for Google · ${S.sentToday || 0} of ${limit} today`; cls = 'pause'; }
     else { text = `Sending on · ${S.sentToday || 0} of ${limit} today`; cls = paused ? 'pause' : 'on'; }
     el.textContent = text;
     el.className = 'send-status ' + cls;
@@ -1652,7 +1655,7 @@
               <dt>Signed in as</dt><dd>${esc(S.me || S.email)}</dd>
               <dt>Emails last checked</dt><dd>${esc(fmtDateTime(S.lastSync) || 'Not yet')}</dd>
               <dt>Last backup</dt><dd>${esc(fmtDateTime(S.lastBackup) || 'Not yet (runs nightly)')}</dd>
-              <dt>Google sending quota</dt><dd>${S.quotaLeft >= 0 ? `${S.quotaLeft} recipients left today` : 'Not readable yet (run checkGmailQuota once in Apps Script)'}</dd>
+              <dt>Google sending quota</dt><dd>${S.quotaLeft >= 0 ? `${S.quotaLeft} recipients left now (Google frees it gradually, 24 hours after each email)` : 'Not readable: automatic sending waits. In Apps Script choose showQuota, press Run and allow the permission.'}</dd>
               <dt>Holiday stop</dt><dd>${S.restDay ? `Now: ${esc(S.restDay)}, nothing is sent.` : 'Sending allowed now.'} ${S.nextYomTov ? `Next Yom Tov: ${esc(S.nextYomTov.name)}, ${esc(S.nextYomTov.date.split('-').reverse().join('/'))} (stops from 12:00 the day before).` : '<b>The Yom Tov list has ended: add the next years in Code.gs.</b>'}</dd>
               <dt>Command inbox</dt><dd>${S.inbox && S.inbox.url ? `<a href="${esc(S.inbox.url)}" target="_blank" rel="noopener">Open folder</a>` : 'Created on the next check (within 15 min)'}
                 · last checked ${esc(fmtDateTime(S.inbox && S.inbox.lastRun) || 'not yet')}
